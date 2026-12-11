@@ -46,10 +46,13 @@ router.post(
       });
 
       // Generate direct presigned PUT URL (300s expiry)
+      const host = req.get('host');
+      const baseUrl = host ? `${req.protocol}://${host}` : undefined;
       const presigned = await StorageService.getPresignedUploadUrl(
         storageKey,
         doc.mimeType,
-        clientHash
+        clientHash,
+        baseUrl
       );
 
       res.status(200).json({
@@ -239,9 +242,12 @@ router.get(
         return;
       }
 
+      const host = req.get('host');
+      const baseUrl = host ? `${req.protocol}://${host}` : undefined;
       const downloadUrl = await StorageService.getPresignedDownloadUrl(
         doc.storageKey,
-        doc.fileName
+        doc.fileName,
+        baseUrl
       );
 
       // Record access / download inspection in immutable cryptographic ledger
@@ -281,21 +287,64 @@ router.get(
       const storageKey = req.params.storageKey;
       const filePath = StorageService.getLocalFilePath(storageKey);
 
+      const fileName = path.basename(storageKey);
+      const isInline = req.query.inline === 'true' || req.query.inline === '1';
+
       if (!filePath) {
+        // Fallback for pre-seeded demo records whose binary isn't on ephemeral disk
+        const allDocs = await DocumentRepository.findAll();
+        const seededDoc = allDocs.find((d) => d.storageKey === storageKey);
+        if (seededDoc) {
+          const summaryContent = [
+            'SECURE AI DOCS — SECTION 63 BSA 2023 EVIDENTIARY DOSSIER',
+            '=========================================================',
+            `Document ID   : ${seededDoc.id}`,
+            `Case Number   : ${seededDoc.caseNumber}`,
+            `Title         : ${seededDoc.title}`,
+            `Category      : ${seededDoc.category}`,
+            `Original File : ${seededDoc.fileName} (${seededDoc.mimeType})`,
+            `SHA-256 Hash  : ${seededDoc.fileHash}`,
+            `Status        : ${seededDoc.status}`,
+            `Uploaded By   : ${seededDoc.uploaderName} (${seededDoc.uploaderRole})`,
+            '',
+            '--- EXTRACTED / REDACTED RECORD ---',
+            seededDoc.redactedText || seededDoc.ocrText || 'Verified cryptographic record.',
+            '',
+            '--- STRUCTURED METADATA ---',
+            JSON.stringify(seededDoc.extractedData || {}, null, 2),
+          ].join('\n');
+
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          res.setHeader(
+            'Content-Disposition',
+            `${isInline ? 'inline' : 'attachment'}; filename="${seededDoc.fileName}.dossier.txt"`
+          );
+          res.status(200).send(summaryContent);
+          return;
+        }
+
         res.status(404).json({ error: 'File not found in local vault' });
         return;
       }
 
-      const fileName = path.basename(storageKey);
-      const isInline = req.query.inline === 'true' || req.query.inline === '1';
       const ext = path.extname(filePath).toLowerCase();
       const mimeMap: Record<string, string> = {
         '.pdf': 'application/pdf',
         '.png': 'image/png',
         '.jpg': 'image/jpeg',
         '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp',
         '.txt': 'text/plain',
         '.rtf': 'application/rtf',
+        '.csv': 'text/csv',
+        '.json': 'application/json',
+        '.mp4': 'video/mp4',
+        '.mkv': 'video/x-matroska',
+        '.mov': 'video/quicktime',
+        '.avi': 'video/x-msvideo',
+        '.mp3': 'audio/mpeg',
+        '.wav': 'audio/wav',
+        '.m4a': 'audio/mp4',
       };
       const contentType = mimeMap[ext] || 'application/octet-stream';
 

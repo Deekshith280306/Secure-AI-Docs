@@ -728,7 +728,7 @@ function AppContent() {
           {activeTab === 'documents' && (
             <div className="space-y-4 animate-in fade-in">
               <div className="cyber-glass-card rounded-2xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800">
-                <DocumentList refreshTrigger={docsRefreshCounter} />
+                <DocumentList refreshTrigger={docsRefreshCounter} currentUserRole={currentUser?.role} />
               </div>
             </div>
           )}
@@ -760,7 +760,7 @@ function AppContent() {
               <div className="cyber-glass-card rounded-2xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-6">
                 <VerifierQueue onCertified={() => setDocsRefreshCounter((prev) => prev + 1)} />
                 <div className="pt-6 border-t border-slate-200 dark:border-slate-800">
-                  <DocumentList refreshTrigger={docsRefreshCounter} />
+                  <DocumentList refreshTrigger={docsRefreshCounter} currentUserRole={currentUser?.role} />
                 </div>
               </div>
             </div>
@@ -803,7 +803,7 @@ function AppContent() {
                   <CertificateVerificationDesk />
                 )}
                 <div className="pt-6 border-t border-slate-200 dark:border-slate-800">
-                  <DocumentList refreshTrigger={docsRefreshCounter} />
+                  <DocumentList refreshTrigger={docsRefreshCounter} currentUserRole={currentUser?.role} />
                 </div>
               </div>
             </div>
@@ -822,7 +822,7 @@ function AppContent() {
               <div className="cyber-glass-card rounded-2xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-6">
                 <AdminGovernanceConsole />
                 <div className="pt-6 border-t border-slate-200 dark:border-slate-800">
-                  <DocumentList refreshTrigger={docsRefreshCounter} />
+                  <DocumentList refreshTrigger={docsRefreshCounter} currentUserRole={currentUser?.role} />
                 </div>
               </div>
             </div>

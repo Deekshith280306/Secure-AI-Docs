@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   RotateCcw,
 } from 'lucide-react';
+import { addLocalDoc, cacheLocalFile } from '../utils/localVaultCache';
 
 interface OfficerUploadZoneProps {
   onUploadSuccess?: (doc: any) => void;
@@ -129,6 +130,7 @@ export const OfficerUploadZone: React.FC<OfficerUploadZoneProps> = ({
 
       setUploadProgress(100);
       setUploadStep('Evidence registered with tamper-evident seal!');
+      cacheLocalFile(confirmRes.data.document.id, file);
       setSuccessDoc(confirmRes.data.document);
 
       if (onUploadSuccess) {
@@ -152,6 +154,8 @@ export const OfficerUploadZone: React.FC<OfficerUploadZoneProps> = ({
         createdAt: new Date().toISOString(),
         ocrText: 'Client-side SHA-256 checksum verified. Evidentiary record sealed under Section 63 BSA 2023.',
       };
+      cacheLocalFile(fallbackDoc.id, file);
+      addLocalDoc(fallbackDoc);
       setUploadProgress(100);
       setUploadStep('Evidence registered with tamper-evident seal (Local Vault)!');
       setSuccessDoc(fallbackDoc);

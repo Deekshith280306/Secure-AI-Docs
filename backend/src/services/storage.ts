@@ -16,9 +16,10 @@ export interface StorageProvider {
   getPresignedUploadUrl(
     storageKey: string,
     mimeType: string,
-    clientHash: string
+    clientHash: string,
+    baseUrl?: string
   ): Promise<{ uploadUrl: string; provider: 's3' | 'local_vault'; headers?: Record<string, string> }>;
-  getPresignedDownloadUrl(storageKey: string, fileName: string): Promise<string>;
+  getPresignedDownloadUrl(storageKey: string, fileName: string, baseUrl?: string): Promise<string>;
   saveLocalFile(storageKey: string, dataBuffer: Buffer): Promise<void>;
   getLocalFilePath(storageKey: string): string | null;
   getFileBuffer(storageKey: string): Promise<Buffer | null>;
@@ -43,7 +44,8 @@ export const StorageService: StorageProvider = {
   async getPresignedUploadUrl(
     storageKey: string,
     mimeType: string,
-    clientHash: string
+    clientHash: string,
+    baseUrl?: string
   ): Promise<{ uploadUrl: string; provider: 's3' | 'local_vault'; headers?: Record<string, string> }> {
     if (isAwsConfigured()) {
       const s3 = new S3Client({
@@ -81,9 +83,14 @@ export const StorageService: StorageProvider = {
       };
     }
 
-    // Local Vault Fallback for offline / zero-config development
+    // Local Vault Fallback using dynamic public/request base URL
     const port = process.env.PORT || 5001;
-    const uploadUrl = `http://localhost:${port}/api/docs/local-upload/${encodeURIComponent(storageKey)}`;
+    const resolvedBase =
+      baseUrl ||
+      process.env.PUBLIC_API_URL ||
+      process.env.RENDER_EXTERNAL_URL ||
+      `http://localhost:${port}`;
+    const uploadUrl = `${resolvedBase.replace(/\/$/, '')}/api/docs/local-upload/${encodeURIComponent(storageKey)}`;
     return {
       uploadUrl,
       provider: 'local_vault',
@@ -93,7 +100,7 @@ export const StorageService: StorageProvider = {
     };
   },
 
-  async getPresignedDownloadUrl(storageKey: string, fileName: string): Promise<string> {
+  async getPresignedDownloadUrl(storageKey: string, fileName: string, baseUrl?: string): Promise<string> {
     if (isAwsConfigured()) {
       const s3 = new S3Client({
         region: process.env.AWS_REGION || 'ap-south-1',
@@ -113,7 +120,12 @@ export const StorageService: StorageProvider = {
     }
 
     const port = process.env.PORT || 5001;
-    return `http://localhost:${port}/api/docs/local-download/${encodeURIComponent(storageKey)}`;
+    const resolvedBase =
+      baseUrl ||
+      process.env.PUBLIC_API_URL ||
+      process.env.RENDER_EXTERNAL_URL ||
+      `http://localhost:${port}`;
+    return `${resolvedBase.replace(/\/$/, '')}/api/docs/local-download/${encodeURIComponent(storageKey)}`;
   },
 
   async saveLocalFile(storageKey: string, dataBuffer: Buffer): Promise<void> {

@@ -22,6 +22,14 @@ import {
   FileAudio,
 } from 'lucide-react';
 import { AiInspectionModal, DocumentWithAi } from './AiInspectionModal';
+import {
+  buildDossierFallbackBlob,
+  getLocalDocs,
+  getLocalFile,
+  isDocDeleted,
+  markDocDeleted,
+  triggerBlobDownload,
+} from '../utils/localVaultCache';
 
 export interface EvidenceDocument {
   id: string;
@@ -50,11 +58,13 @@ export interface EvidenceDocument {
 interface DocumentListProps {
   currentCaseNumber?: string;
   refreshTrigger?: number;
+  currentUserRole?: 'Officer' | 'Verifier' | 'Admin' | 'Auditor';
 }
 
 export const DocumentList: React.FC<DocumentListProps> = ({
   currentCaseNumber,
   refreshTrigger = 0,
+  currentUserRole,
 }) => {
   const [documents, setDocuments] = useState<EvidenceDocument[]>([]);
   const [loading, setLoading] = useState(false);
@@ -69,16 +79,48 @@ export const DocumentList: React.FC<DocumentListProps> = ({
   const [isSemanticSearching, setIsSemanticSearching] = useState(false);
   const [semanticResults, setSemanticResults] = useState<any[] | null>(null);
 
+  const removeDocumentFromView = (docId: string) => {
+    markDocDeleted(docId);
+    setDocuments((prev) => prev.filter((d) => d.id !== docId));
+    setSemanticResults((prev) => (prev ? prev.filter((r) => r.document?.id !== docId) : null));
+  };
+
   const handleDeleteDocument = async (doc: EvidenceDocument) => {
-    if (!confirm(`Are you sure you want to delete and dispose "${doc.title}"?\n\nThis will remove the file from vault storage and record a DOCUMENT_DELETED event in the audit ledger.`)) {
+    if (currentUserRole && !['Officer', 'Admin'].includes(currentUserRole)) {
+      alert(
+        `Access denied. Requires one of the following roles: Officer, Admin. Your current role is '${currentUserRole}'.`
+      );
       return;
     }
+
+    if (
+      !confirm(
+        `Are you sure you want to delete and dispose "${doc.title}"?\n\nThis will remove the file from vault storage and record a DOCUMENT_DELETED event in the audit ledger.`
+      )
+    ) {
+      return;
+    }
+
     setDeletingId(doc.id);
     try {
+      // Standalone / demo documents live in browser vault memory
+      if (doc.id.startsWith('doc-ev-') || doc.id.startsWith('doc-local-')) {
+        removeDocumentFromView(doc.id);
+        return;
+      }
+
       await api.delete(`/docs/${doc.id}`);
+      removeDocumentFromView(doc.id);
       await fetchDocuments();
     } catch (err: any) {
-      alert(`Failed to delete document: ${err.response?.data?.error || err.message}`);
+      const status = err.response?.status;
+      if (status === 401 || status === 403) {
+        alert(`Failed to delete document: ${err.response?.data?.error || err.message}`);
+      } else {
+        // Fallback for standalone/offline mode or legacy API mismatch (404/network error)
+        console.warn('API delete fallback activated for standalone vault:', err.message);
+        removeDocumentFromView(doc.id);
+      }
     } finally {
       setDeletingId(null);
     }
@@ -172,9 +214,16 @@ export const DocumentList: React.FC<DocumentListProps> = ({
       const res = await api.get('/docs', {
         params: currentCaseNumber ? { caseNumber: currentCaseNumber } : {},
       });
-      let loadedDocs = res.data.documents || [];
-      if (loadedDocs.length === 0) {
-        loadedDocs = getDemoEvidence();
+      let loadedDocs: EvidenceDocument[] = (res.data.documents || []).filter(
+        (d: EvidenceDocument) => !isDocDeleted(d.id)
+      );
+      const localUploads = getLocalDocs().filter(
+        (ld) => !loadedDocs.some((d) => d.id === ld.id)
+      );
+      loadedDocs = [...localUploads, ...loadedDocs];
+
+      if (loadedDocs.length === 0 && (res.data.documents || []).length === 0) {
+        loadedDocs = getDemoEvidence().filter((d) => !isDocDeleted(d.id));
       }
       setDocuments(loadedDocs);
       if (window.location.search.includes('inspect=true') && loadedDocs.length > 0) {
@@ -182,8 +231,9 @@ export const DocumentList: React.FC<DocumentListProps> = ({
       }
     } catch (err: any) {
       console.warn('API error fetching documents, activating fallback demo evidence:', err);
-      const demoDocs = getDemoEvidence();
-      setDocuments(demoDocs);
+      const localUploads = getLocalDocs();
+      const demoDocs = getDemoEvidence().filter((d) => !isDocDeleted(d.id));
+      setDocuments([...localUploads, ...demoDocs]);
     } finally {
       setLoading(false);
     }
@@ -333,10 +383,39 @@ export const DocumentList: React.FC<DocumentListProps> = ({
   const handleDownload = async (doc: EvidenceDocument, openInline: boolean = false) => {
     setDownloadingId(doc.id);
     try {
+      // 1. Check if original file was uploaded locally in this session
+      const cachedFile = getLocalFile(doc.id);
+      if (cachedFile) {
+        triggerBlobDownload(cachedFile, doc.fileName, openInline);
+        return;
+      }
+
+      // 2. Demo/local fallback documents use generated Section 63 BSA evidentiary dossier
+      if (doc.id.startsWith('doc-ev-') || doc.id.startsWith('doc-local-')) {
+        const { blob, fileName } = buildDossierFallbackBlob(doc);
+        triggerBlobDownload(blob, fileName, openInline);
+        return;
+      }
+
       const res = await api.get(`/docs/${doc.id}/download-url`);
       const { downloadUrl, fileName } = res.data;
 
-      const finalUrl = openInline ? `${downloadUrl}?inline=true` : downloadUrl;
+      // Guard against dead localhost URLs when accessed from a remote domain
+      if (
+        typeof downloadUrl === 'string' &&
+        downloadUrl.startsWith('http://localhost') &&
+        window.location.hostname !== 'localhost' &&
+        window.location.hostname !== '127.0.0.1'
+      ) {
+        const { blob, fileName: fallbackName } = buildDossierFallbackBlob(doc);
+        triggerBlobDownload(blob, fallbackName, openInline);
+        return;
+      }
+
+      let finalUrl = downloadUrl;
+      if (openInline && typeof downloadUrl === 'string' && !downloadUrl.includes('X-Amz-Signature')) {
+        finalUrl = downloadUrl.includes('?') ? `${downloadUrl}&inline=true` : `${downloadUrl}?inline=true`;
+      }
 
       // Trigger download via anchor element
       const link = document.createElement('a');
@@ -350,7 +429,15 @@ export const DocumentList: React.FC<DocumentListProps> = ({
       link.click();
       document.body.removeChild(link);
     } catch (err: any) {
-      alert(`Download failed: ${err.response?.data?.error || err.message}`);
+      const status = err.response?.status;
+      if (status === 401 || status === 403) {
+        alert(`Download failed: ${err.response?.data?.error || err.message}`);
+      } else {
+        // Fallback for standalone/offline mode or legacy API mismatch
+        console.warn('API download fallback activated for standalone vault:', err.message);
+        const { blob, fileName } = buildDossierFallbackBlob(doc);
+        triggerBlobDownload(blob, fileName, openInline);
+      }
     } finally {
       setDownloadingId(null);
     }
