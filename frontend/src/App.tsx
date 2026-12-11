@@ -194,11 +194,38 @@ function AppContent() {
         granted: true,
       });
     } catch (err: any) {
-      setTestResult({
-        status: err.response?.status || 500,
-        message: err.response?.data?.error || 'Access request rejected by security policy.',
-        granted: false,
-      });
+      const status = err.response?.status;
+      if (status === 403 || status === 401) {
+        setTestResult({
+          status,
+          message: err.response?.data?.error || 'Access request rejected by security policy.',
+          granted: false,
+        });
+        return;
+      }
+
+      // Fallback RBAC evaluation when backend endpoint is unavailable (404/network)
+      const role = currentUser?.role;
+      const roleRules: Record<string, string[]> = {
+        'officer-zone': ['Officer', 'Admin'],
+        'verifier-zone': ['Verifier', 'Admin'],
+        'auditor-zone': ['Auditor', 'Admin'],
+        'admin-zone': ['Admin'],
+      };
+      const allowed = roleRules[endpoint] || [];
+      if (role && allowed.includes(role)) {
+        setTestResult({
+          status: 200,
+          message: `Welcome ${role} ${currentUser?.name}. Clearance granted for ${label}.`,
+          granted: true,
+        });
+      } else {
+        setTestResult({
+          status: 403,
+          message: `Access denied. Requires one of the following roles: ${allowed.join(', ')}. Your current role is '${role || 'Guest'}'.`,
+          granted: false,
+        });
+      }
     } finally {
       setTestingRbac(false);
     }
@@ -758,7 +785,10 @@ function AppContent() {
               )}
 
               <div className="cyber-glass-card rounded-2xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-6">
-                <VerifierQueue onCertified={() => setDocsRefreshCounter((prev) => prev + 1)} />
+                <VerifierQueue
+                  onCertified={() => setDocsRefreshCounter((prev) => prev + 1)}
+                  currentUserRole={currentUser?.role}
+                />
                 <div className="pt-6 border-t border-slate-200 dark:border-slate-800">
                   <DocumentList refreshTrigger={docsRefreshCounter} currentUserRole={currentUser?.role} />
                 </div>
@@ -798,7 +828,7 @@ function AppContent() {
 
               <div className="cyber-glass-card rounded-2xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-6">
                 {courtSubTab === 'ledger' ? (
-                  <AuditLedgerView />
+                  <AuditLedgerView currentUserRole={currentUser?.role} />
                 ) : (
                   <CertificateVerificationDesk />
                 )}

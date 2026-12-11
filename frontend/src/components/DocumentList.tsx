@@ -27,6 +27,7 @@ import {
   getLocalDocs,
   getLocalFile,
   isDocDeleted,
+  isDocVerified,
   markDocDeleted,
   triggerBlobDownload,
 } from '../utils/localVaultCache';
@@ -192,7 +193,52 @@ export const DocumentList: React.FC<DocumentListProps> = ({
       const res = await api.post('/ai/search', { query: searchQuery.trim() });
       setSemanticResults(res.data.results || []);
     } catch (err: any) {
-      console.error('Semantic search failed:', err);
+      console.warn('API semantic search unavailable, running local legal intelligence match:', err.message);
+      const q = searchQuery.trim().toLowerCase();
+      const terms = q.split(/\s+/).filter(Boolean);
+      const hits = documents
+        .map((doc) => {
+          const reasons: string[] = [];
+          let score = 0;
+
+          const haystackMap: Array<[string, string]> = [
+            ['Title', doc.title || ''],
+            ['Case Reference', doc.caseNumber || ''],
+            ['Category', doc.category || ''],
+            ['OCR / Legal Text', doc.ocrText || ''],
+            ['Redacted Text', doc.redactedText || ''],
+            ['Incident Summary', doc.extractedData?.incidentSummary || ''],
+            ['Acts & Sections', (doc.extractedData?.actsAndSections || []).join(' ')],
+            ['Accused Entities', (doc.extractedData?.accusedPersons || []).join(' ')],
+            ['Seized Items', (doc.extractedData?.seizedItems || []).join(' ')],
+          ];
+
+          for (const [label, text] of haystackMap) {
+            const lower = text.toLowerCase();
+            if (!lower) continue;
+            if (lower.includes(q)) {
+              score += 0.45;
+              reasons.push(`Exact phrase in ${label}`);
+            } else {
+              const matchedTerms = terms.filter((t) => lower.includes(t));
+              if (matchedTerms.length > 0) {
+                score += (matchedTerms.length / terms.length) * 0.3;
+                reasons.push(`${label} matches "${matchedTerms.join(', ')}"`);
+              }
+            }
+          }
+
+          if (score === 0) return null;
+          return {
+            document: doc,
+            relevanceScore: Math.min(0.99, Number(score.toFixed(2))),
+            matchReasons: reasons.slice(0, 3),
+          };
+        })
+        .filter((h): h is NonNullable<typeof h> => Boolean(h))
+        .sort((a, b) => b.relevanceScore - a.relevanceScore);
+
+      setSemanticResults(hits);
     } finally {
       setIsSemanticSearching(false);
     }
@@ -202,6 +248,11 @@ export const DocumentList: React.FC<DocumentListProps> = ({
     setSearchQuery('');
     setSemanticResults(null);
   };
+
+  const applyLocalStatusOverrides = (docs: EvidenceDocument[]): EvidenceDocument[] =>
+    docs
+      .filter((d) => !isDocDeleted(d.id))
+      .map((d) => (isDocVerified(d.id) ? { ...d, status: 'VERIFIED' as const } : d));
 
   const fetchDocuments = async () => {
     // If no token exists yet, wait briefly for demo user initialization
@@ -225,15 +276,16 @@ export const DocumentList: React.FC<DocumentListProps> = ({
       if (loadedDocs.length === 0 && (res.data.documents || []).length === 0) {
         loadedDocs = getDemoEvidence().filter((d) => !isDocDeleted(d.id));
       }
-      setDocuments(loadedDocs);
-      if (window.location.search.includes('inspect=true') && loadedDocs.length > 0) {
-        setAiInspectingDoc(loadedDocs[0]);
+      const finalized = applyLocalStatusOverrides(loadedDocs);
+      setDocuments(finalized);
+      if (window.location.search.includes('inspect=true') && finalized.length > 0) {
+        setAiInspectingDoc(finalized[0]);
       }
     } catch (err: any) {
       console.warn('API error fetching documents, activating fallback demo evidence:', err);
       const localUploads = getLocalDocs();
       const demoDocs = getDemoEvidence().filter((d) => !isDocDeleted(d.id));
-      setDocuments([...localUploads, ...demoDocs]);
+      setDocuments(applyLocalStatusOverrides([...localUploads, ...demoDocs]));
     } finally {
       setLoading(false);
     }

@@ -1,12 +1,30 @@
 /**
- * Client-side standalone vault cache for demo/fallback mode so uploaded,
- * downloaded, and deleted documents work consistently even when the remote
- * backend is unavailable or serving a legacy prototype.
+ * Client-side standalone vault cache for demo/fallback mode so upload,
+ * download, delete, certification, audit ledger, and certificate verification
+ * work end-to-end even when the remote backend is unavailable or serving a
+ * legacy prototype.
  */
 
 const fileBlobStore = new Map<string, File>();
 const localDocsStore: any[] = [];
 const deletedIdsStore = new Set<string>();
+const verifiedIdsStore = new Set<string>();
+
+export interface LocalCertificateRecord {
+  certificateId: string;
+  issuedAt: string;
+  caseNumber: string;
+  custodianName: string;
+  custodianRole: string;
+  sequenceNumber: number;
+  blockHash: string;
+  previousHash: string;
+  totalBlocksVerified: number;
+  tipHash: string;
+}
+
+const issuedCertStore = new Map<string, LocalCertificateRecord>();
+let ledgerTamperedFlag = false;
 
 export const cacheLocalFile = (docId: string, file: File): void => {
   fileBlobStore.set(docId, file);
@@ -26,7 +44,9 @@ export const addLocalDoc = (doc: any): void => {
 };
 
 export const getLocalDocs = (): any[] => {
-  return localDocsStore.filter((d) => !deletedIdsStore.has(d.id));
+  return localDocsStore
+    .filter((d) => !deletedIdsStore.has(d.id))
+    .map((d) => (verifiedIdsStore.has(d.id) ? { ...d, status: 'VERIFIED' } : d));
 };
 
 export const markDocDeleted = (docId: string): void => {
@@ -40,6 +60,53 @@ export const markDocDeleted = (docId: string): void => {
 
 export const isDocDeleted = (docId: string): boolean => {
   return deletedIdsStore.has(docId);
+};
+
+export const markDocVerified = (docId: string): void => {
+  verifiedIdsStore.add(docId);
+  const idx = localDocsStore.findIndex((d) => d.id === docId);
+  if (idx >= 0) {
+    localDocsStore[idx] = { ...localDocsStore[idx], status: 'VERIFIED', verifiedAt: new Date().toISOString() };
+  }
+};
+
+export const isDocVerified = (docId: string): boolean => {
+  return verifiedIdsStore.has(docId);
+};
+
+export const setLocalLedgerTampered = (tampered: boolean): void => {
+  ledgerTamperedFlag = tampered;
+};
+
+export const isLocalLedgerTampered = (): boolean => {
+  return ledgerTamperedFlag;
+};
+
+export const registerLocalCertificate = (cert: LocalCertificateRecord): void => {
+  issuedCertStore.set(cert.certificateId, cert);
+};
+
+export const verifyLocalCertificate = (certificateId: string): LocalCertificateRecord | null => {
+  const key = certificateId.trim();
+  if (issuedCertStore.has(key)) {
+    return issuedCertStore.get(key)!;
+  }
+  // Pre-seeded example reference certificate shown in UI placeholder
+  if (key === 'BSA-63-1789377808026-03C43DAB') {
+    return {
+      certificateId: key,
+      issuedAt: '2026-10-14T14:10:05.000Z',
+      caseNumber: 'DL-CR-2026-8812',
+      custodianName: 'Hon. Justice K. Verma (Magistrate / Auditor)',
+      custodianRole: 'Auditor',
+      sequenceNumber: 3,
+      blockHash: 'a4f5b8c9d0e1f234567890abcdef1234567890abcdef1234567890abcdef1234',
+      previousHash: '7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d',
+      totalBlocksVerified: 4,
+      tipHash: 'a4f5b8c9d0e1f234567890abcdef1234567890abcdef1234567890abcdef1234',
+    };
+  }
+  return null;
 };
 
 export const triggerBlobDownload = (

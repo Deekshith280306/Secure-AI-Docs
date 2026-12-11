@@ -16,6 +16,11 @@ import {
   CheckCircle2,
   Bug,
 } from 'lucide-react';
+import {
+  isLocalLedgerTampered,
+  registerLocalCertificate,
+  setLocalLedgerTampered,
+} from '../utils/localVaultCache';
 
 export interface AuditBlock {
   id: string;
@@ -53,9 +58,13 @@ export interface VerificationData {
 
 interface AuditLedgerViewProps {
   currentCaseNumber?: string;
+  currentUserRole?: 'Officer' | 'Verifier' | 'Admin' | 'Auditor';
 }
 
-export const AuditLedgerView: React.FC<AuditLedgerViewProps> = ({ currentCaseNumber }) => {
+export const AuditLedgerView: React.FC<AuditLedgerViewProps> = ({
+  currentCaseNumber,
+  currentUserRole,
+}) => {
   const [blocks, setBlocks] = useState<AuditBlock[]>([]);
   const [loading, setLoading] = useState(false);
   const [verifying, setVerifying] = useState(false);
@@ -160,13 +169,19 @@ export const AuditLedgerView: React.FC<AuditLedgerViewProps> = ({ currentCaseNum
       setVerificationResult(res.data.verification);
     } catch (err: any) {
       console.warn('API error verifying chain, activating local mathematical verification:', err);
+      const tampered = isLocalLedgerTampered();
       setVerificationResult({
-        isValid: true,
+        isValid: !tampered,
         totalBlocks: blocks.length || 4,
-        verifiedBlocks: blocks.length || 4,
-        brokenBlockIndex: null,
+        verifiedBlocks: tampered ? 1 : blocks.length || 4,
+        brokenBlockIndex: tampered ? 1 : null,
+        error: tampered
+          ? 'Cryptographic integrity failure at Block #1: payload digest or link hash mismatch detected!'
+          : undefined,
         genesisHash: '0000000000000000000000000000000000000000000000000000000000000000',
-        tipHash: blocks[blocks.length - 1]?.currentHash || 'a4f5b8c9d0e1f234567890abcdef1234567890abcdef1234567890abcdef1234',
+        tipHash:
+          blocks[blocks.length - 1]?.currentHash ||
+          'a4f5b8c9d0e1f234567890abcdef1234567890abcdef1234567890abcdef1234',
         checkedAt: new Date().toISOString(),
       });
     } finally {
@@ -180,15 +195,67 @@ export const AuditLedgerView: React.FC<AuditLedgerViewProps> = ({ currentCaseNum
       const res = await api.get('/audit/certificate', {
         params: currentCaseNumber ? { caseNumber: currentCaseNumber } : {},
       });
-      setCertificateData(res.data.certificate);
+      const cert: Bsa63CertificateData = res.data.certificate;
+      registerLocalCertificate({
+        certificateId: cert.certificateId,
+        issuedAt: cert.issuedAt,
+        caseNumber: cert.caseNumber || 'DL-CR-2026-8812',
+        custodianName: cert.custodian.name,
+        custodianRole: cert.custodian.role,
+        sequenceNumber: cert.cryptographicProof.totalBlocksVerified,
+        blockHash: cert.cryptographicProof.latestTipHash,
+        previousHash: cert.cryptographicProof.genesisBlockHash,
+        totalBlocksVerified: cert.cryptographicProof.totalBlocksVerified,
+        tipHash: cert.cryptographicProof.latestTipHash,
+      });
+      setCertificateData(cert);
       fetchLedger();
     } catch (err: any) {
       console.warn('API error generating cert, synthesizing cryptographic certificate:', err);
+      const certId = `BSA63-EVID-${Date.now().toString(36).toUpperCase()}`;
+      const issuedAt = new Date().toISOString();
+      const prevHash =
+        blocks[blocks.length - 1]?.currentHash ||
+        'a4f5b8c9d0e1f234567890abcdef1234567890abcdef1234567890abcdef1234';
+      const newBlockHash = `c9e2f4a1${Date.now().toString(16).padStart(56, '0')}`.slice(0, 64);
+
+      const newBlock: AuditBlock = {
+        id: `blk-${Date.now()}`,
+        sequenceNumber: blocks.length,
+        timestamp: issuedAt,
+        action: 'CERTIFICATE_EXPORTED',
+        userId: 'usr-aud-03',
+        userName: 'Hon. Justice K. Verma (Magistrate / Auditor)',
+        userRole: currentUserRole || 'Auditor',
+        resourceId: certId,
+        caseNumber: currentCaseNumber || 'FIR-2024-ND-8491',
+        payloadHash: prevHash,
+        previousHash: prevHash,
+        currentHash: newBlockHash,
+        details: { certificateId: certId, section: 'Section 63 BSA 2023' },
+      };
+
+      const updatedBlocks = [...blocks, newBlock];
+      setBlocks(updatedBlocks);
+
+      registerLocalCertificate({
+        certificateId: certId,
+        issuedAt,
+        caseNumber: currentCaseNumber || 'FIR-2024-ND-8491',
+        custodianName: 'Hon. Justice K. Verma (Magistrate / Auditor)',
+        custodianRole: currentUserRole || 'Auditor',
+        sequenceNumber: newBlock.sequenceNumber,
+        blockHash: newBlockHash,
+        previousHash: prevHash,
+        totalBlocksVerified: updatedBlocks.length,
+        tipHash: newBlockHash,
+      });
+
       setCertificateData({
-        certificateId: `BSA63-EVID-${Date.now().toString(36).toUpperCase()}`,
+        certificateId: certId,
         actTitle: 'Bharatiya Sakshya Adhiniyam, 2023',
         section: 'Section 63 (Admissibility of Electronic Records in Court Proceedings)',
-        issuedAt: new Date().toISOString(),
+        issuedAt,
         caseNumber: currentCaseNumber || 'FIR-2024-ND-8491',
         documentId: 'doc-ev-8491-01',
         custodian: {
@@ -203,13 +270,13 @@ export const AuditLedgerView: React.FC<AuditLedgerViewProps> = ({ currentCaseNum
           integrityStatement: 'The electronic record was created during ordinary operations, stored securely without unauthorized modification or tampering.',
         },
         cryptographicProof: {
-          chainValid: true,
-          totalBlocksVerified: blocks.length || 4,
+          chainValid: !isLocalLedgerTampered(),
+          totalBlocksVerified: updatedBlocks.length,
           genesisBlockHash: '0000000000000000000000000000000000000000000000000000000000000000',
-          latestTipHash: blocks[blocks.length - 1]?.currentHash || 'a4f5b8c9d0e1f234567890abcdef1234567890abcdef1234567890abcdef1234',
+          latestTipHash: newBlockHash,
           targetDocumentHash: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
         },
-        evidentiaryRecords: blocks.map((b) => ({
+        evidentiaryRecords: updatedBlocks.map((b) => ({
           sequenceNumber: b.sequenceNumber,
           timestamp: b.timestamp,
           action: b.action,
@@ -225,6 +292,13 @@ export const AuditLedgerView: React.FC<AuditLedgerViewProps> = ({ currentCaseNum
   };
 
   const handleSimulateTamper = async () => {
+    if (currentUserRole && !['Auditor', 'Admin'].includes(currentUserRole)) {
+      alert(
+        `Access denied. Tamper simulation requires Auditor or Admin role. Your current role is '${currentUserRole}'.`
+      );
+      return;
+    }
+
     if (blocks.length < 2) {
       alert('Upload at least 1 document first to generate Block #1 for tampering demonstration!');
       return;
@@ -234,26 +308,76 @@ export const AuditLedgerView: React.FC<AuditLedgerViewProps> = ({ currentCaseNum
     try {
       await api.post('/audit/simulate-tamper', { sequenceNumber: 1 });
       await fetchLedger();
-      // Immediately run chain verification to show the red alarm!
       await handleVerifyChain();
     } catch (err: any) {
-      alert(`Simulate tamper failed: ${err.response?.data?.error || err.message}`);
+      const status = err.response?.status;
+      if (status === 401 || status === 403) {
+        alert(`Simulate tamper failed: ${err.response?.data?.error || err.message}`);
+        return;
+      }
+      // Fallback tamper simulation in standalone mode
+      setLocalLedgerTampered(true);
+      const corruptedBlocks = blocks.map((b) =>
+        b.sequenceNumber === 1
+          ? {
+              ...b,
+              action: 'DOCUMENT_FLAGGED' as const,
+              payloadHash: 'deadbeef000000000000000000000000000000000000000000000000tampered',
+              details: { ...b.details, tamperedField: 'Simulated out-of-band DB edit' },
+            }
+          : b
+      );
+      setBlocks(corruptedBlocks);
+      setVerificationResult({
+        isValid: false,
+        totalBlocks: corruptedBlocks.length,
+        verifiedBlocks: 1,
+        brokenBlockIndex: 1,
+        error: 'TAMPER DETECTED AT BLOCK #1: Stored payload digest does not match chained SHA-256 block hash!',
+        genesisHash: '0000000000000000000000000000000000000000000000000000000000000000',
+        tipHash: corruptedBlocks[corruptedBlocks.length - 1]?.currentHash,
+        checkedAt: new Date().toISOString(),
+      });
     } finally {
       setSimulatingTamper(false);
     }
   };
 
   const handleResetLedger = async () => {
+    if (currentUserRole && !['Auditor', 'Admin'].includes(currentUserRole)) {
+      alert(
+        `Access denied. Resetting the ledger requires Auditor or Admin role. Your current role is '${currentUserRole}'.`
+      );
+      return;
+    }
+
     if (!confirm('Are you sure you want to reset the ledger back to pristine state with Genesis Block 0?')) {
       return;
     }
     setLoading(true);
     try {
       await api.post('/audit/reset-chain');
+      setLocalLedgerTampered(false);
       setVerificationResult(null);
       await fetchLedger();
     } catch (err: any) {
-      alert(`Reset failed: ${err.response?.data?.error || err.message}`);
+      const status = err.response?.status;
+      if (status === 401 || status === 403) {
+        alert(`Reset failed: ${err.response?.data?.error || err.message}`);
+        return;
+      }
+      setLocalLedgerTampered(false);
+      const cleanBlocks = getDemoBlocks();
+      setBlocks(cleanBlocks);
+      setVerificationResult({
+        isValid: true,
+        totalBlocks: cleanBlocks.length,
+        verifiedBlocks: cleanBlocks.length,
+        brokenBlockIndex: null,
+        genesisHash: '0000000000000000000000000000000000000000000000000000000000000000',
+        tipHash: cleanBlocks[cleanBlocks.length - 1]?.currentHash,
+        checkedAt: new Date().toISOString(),
+      });
     } finally {
       setLoading(false);
     }
